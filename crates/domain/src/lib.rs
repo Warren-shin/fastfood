@@ -1,3 +1,6 @@
+mod compte;
+pub use compte::{valider_identifiant, valider_mot_de_passe, Role};
+
 /// Les étapes de la vie d'une commande.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Statut {
