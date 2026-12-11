@@ -69,7 +69,7 @@ pub fn appliquer_theme(ctx: &egui::Context) {
 
         // Survol
         v.widgets.hovered.bg_fill = BLANC;
-        v.widgets.hovered.weak_bg_fill = FOND;
+        v.widgets.hovered.weak_bg_fill = TEXTE_DISCRET;
         v.widgets.hovered.bg_stroke = Stroke::new(1.0, PRIMAIRE);
         v.widgets.hovered.fg_stroke = Stroke::new(1.0, TEXTE);
         v.widgets.hovered.corner_radius = rayon;
