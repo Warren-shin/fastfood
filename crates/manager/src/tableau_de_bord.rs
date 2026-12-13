@@ -44,43 +44,56 @@ pub fn selecteur_periode(ui: &mut egui::Ui, periode: &mut Periode) {
 /// Un bloc blanc avec un titre, pour ranger les graphiques et les tableaux.
 /// `contenu` est une « closure » : le code à dessiner à l'intérieur du bloc.
 fn bloc(ui: &mut egui::Ui, titre: &str, contenu: impl FnOnce(&mut egui::Ui)) {
-    egui::Frame::new()
-        .fill(couleurs::BLANC)
-        .stroke(egui::Stroke::new(1.0, couleurs::BORDURE))
-        .corner_radius(egui::CornerRadius::same(8))
-        .inner_margin(egui::Margin::same(16))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width()); // le bloc prend toute la largeur disponible
-            ui.label(egui::RichText::new(titre).size(18.0).strong());
-            ui.add_space(4.0);
-            contenu(ui);
-        });
+    // `ui::cadre_doux()` vient de la crate `ui` : fond blanc, coins arrondis, ombre légère.
+    ui::cadre_doux().show(ui, |ui| {
+        ui.set_width(ui.available_width()); // le bloc prend toute la largeur disponible
+        ui.label(egui::RichText::new(titre).size(18.0).strong());
+        ui.add_space(4.0);
+        contenu(ui);
+    });
     ui.add_space(6.0);
 }
 
-/// Une « carte chiffre » : un titre gris, une grosse valeur, une couleur d'accent.
-fn indicateur(ui: &mut egui::Ui, titre: &str, valeur: &str, accent: egui::Color32) {
-    egui::Frame::new()
-        .fill(couleurs::BLANC)
-        .stroke(egui::Stroke::new(1.0, couleurs::BORDURE))
-        .corner_radius(egui::CornerRadius::same(8))
-        .inner_margin(egui::Margin::same(16))
-        .show(ui, |ui| {
-            ui.set_width(215.0);
-            ui.label(egui::RichText::new(titre).color(couleurs::TEXTE_DISCRET));
-            ui.label(egui::RichText::new(valeur).size(30.0).strong().color(accent));
-        });
+/// Une « carte chiffre » : un titre gris et une grosse valeur qui s'ANIME.
+///
+/// Quand `cible` change (par exemple en passant d'« Aujourd'hui » à « 7 jours »),
+/// le nombre affiché ne saute pas : il défile progressivement jusqu'à la nouvelle valeur.
+///   - `cle`    : un nom unique pour cet indicateur (sert à mémoriser l'animation)
+///   - `cible`  : la vraie valeur à atteindre
+///   - `format` : la façon d'écrire le nombre (en euros, avec « min »...)
+fn indicateur(
+    ui: &mut egui::Ui,
+    cle: &str,
+    titre: &str,
+    cible: f64,
+    format: impl Fn(f64) -> String,
+    accent: egui::Color32,
+) {
+    let id = ui.make_persistent_id(("indicateur", cle));
+    // Renvoie une valeur qui se rapproche de `cible` en 0,6 seconde.
+    let valeur = f64::from(ui.ctx().animate_value_with_time(id, cible as f32, 0.6));
+
+    ui::cadre_doux().show(ui, |ui| {
+        ui.set_width(215.0);
+        ui.label(egui::RichText::new(titre).color(couleurs::TEXTE_DISCRET));
+        ui.label(egui::RichText::new(format(valeur)).size(30.0).strong().color(accent));
+    });
 }
 
 /// Une barre horizontale « libellé + barre + valeur » (pour les catégories et les heures).
-/// `fraction` va de 0.0 (vide) à 1.0 (pleine).
+/// `fraction` va de 0.0 (vide) à 1.0 (pleine). La barre se REMPLIT en douceur quand elle change.
 fn barre(ui: &mut egui::Ui, libelle: &str, fraction: f32, texte: &str) {
+    let id = ui.make_persistent_id(("barre", libelle));
+    let animee = ui.ctx().animate_value_with_time(id, fraction.clamp(0.0, 1.0), 0.5);
+
     ui.horizontal(|ui| {
         ui.add_sized([110.0, 20.0], egui::Label::new(libelle));
         ui.add(
-            egui::ProgressBar::new(fraction.clamp(0.0, 1.0)) // clamp : force entre 0 et 1
+            egui::ProgressBar::new(animee)
                 .fill(couleurs::PRIMAIRE)
                 .desired_width(220.0)
+                .desired_height(20.0)
+                .corner_radius(10)
                 .text(texte),
         );
     });
@@ -95,27 +108,35 @@ pub fn vue_ensemble(ui: &mut egui::Ui, donnees: &Donnees, periode: Periode) {
     ui.horizontal_wrapped(|ui| {
         indicateur(
             ui,
+            "ca",
             "Chiffre d'affaires",
-            &formater_prix(donnees.chiffre_affaires(periode)),
+            donnees.chiffre_affaires(periode) as f64,
+            |v| formater_prix(v.round() as i64),
             couleurs::PRIMAIRE,
         );
         indicateur(
             ui,
+            "commandes",
             "Commandes",
-            &donnees.nombre_commandes(periode).to_string(),
+            donnees.nombre_commandes(periode) as f64,
+            |v| format!("{}", v.round() as i64),
             couleurs::TEXTE,
         );
         indicateur(
             ui,
+            "panier",
             "Panier moyen",
-            &formater_prix(donnees.panier_moyen(periode)),
+            donnees.panier_moyen(periode) as f64,
+            |v| formater_prix(v.round() as i64),
             couleurs::SUCCES,
         );
-        // `{:.1}` : un chiffre après la virgule.
+        // `{v:.1}` : un chiffre après la virgule.
         indicateur(
             ui,
+            "attente",
             "Attente moyenne",
-            &format!("{:.1} min", donnees.attente_moyenne(periode)),
+            donnees.attente_moyenne(periode),
+            |v| format!("{v:.1} min"),
             couleurs::TEXTE,
         );
     });

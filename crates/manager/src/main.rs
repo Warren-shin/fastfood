@@ -5,11 +5,17 @@
 //! PARCOURS :
 //!   1. PREMIER LANCEMENT : aucun compte n'existe, on crée le compte manager.
 //!   2. CONNEXION         : identifiant + mot de passe (réservé aux managers).
-//!   3. TABLEAU DE BORD   : 4 onglets
+//!   3. TABLEAU DE BORD   : une BARRE LATÉRALE (repliable) donne accès à 4 rubriques
 //!        - Vue d'ensemble : chiffre d'affaires, graphiques, top produits
 //!        - Employés       : heures de service, commandes traitées
 //!        - Commandes      : liste filtrable + export CSV
 //!        - Comptes        : créer des comptes employés, voir les comptes existants
+//!
+//! ANIMATIONS (venant de la crate `ui`) :
+//!   - changement d'écran : le contenu glisse depuis la droite (`ui::glisser`)
+//!   - changement de rubrique : le contenu monte en fondu (`ui::glisser`)
+//!   - barre latérale : elle se replie/déplie en douceur, l'indicateur bleu glisse
+//!   - les chiffres et les barres de la vue d'ensemble défilent vers leur nouvelle valeur
 //!
 //! ORGANISATION DES FICHIERS (dans `crates/manager/src/`) :
 //!   - main.rs             : CE FICHIER : l'état, la connexion, les comptes, la navigation.
@@ -25,7 +31,7 @@ mod tableau_de_bord;
 
 use domain::{valider_identifiant, valider_mot_de_passe, Role};
 use eframe::egui;
-use ui::couleurs;
+use ui::{couleurs, Glissement, Icone};
 
 use donnees::{Donnees, Periode};
 
@@ -45,15 +51,16 @@ struct Compte {
 }
 
 /// Les grands écrans (un seul actif à la fois).
-#[derive(Clone, Copy, PartialEq)]
+/// `Hash` et `Eq` sont nécessaires pour pouvoir servir de « clé » à l'animation `ui::glisser`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Ecran {
     PremierLancement,
     Connexion,
     Tableau,
 }
 
-/// Les onglets du tableau de bord.
-#[derive(Clone, Copy, PartialEq)]
+/// Les rubriques du tableau de bord (une par entrée de la barre latérale).
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Onglet {
     VueEnsemble,
     Employes,
@@ -61,12 +68,14 @@ enum Onglet {
     Comptes,
 }
 
-/// La liste des onglets avec leur titre, dans l'ordre d'affichage.
-const ONGLETS: [(Onglet, &str); 4] = [
-    (Onglet::VueEnsemble, "Vue d'ensemble"),
-    (Onglet::Employes, "Employés"),
-    (Onglet::Commandes, "Commandes"),
-    (Onglet::Comptes, "Comptes"),
+/// La liste des rubriques : (rubrique, icône, titre), dans l'ordre d'affichage de la barre latérale.
+/// Pour ajouter une rubrique : ajoute une variante à `Onglet`, une ligne ici, et son contenu
+/// dans `ecran_tableau`.
+const ONGLETS: [(Onglet, Icone, &str); 4] = [
+    (Onglet::VueEnsemble, Icone::Tableau, "Vue d'ensemble"),
+    (Onglet::Employes, Icone::Equipe, "Employés"),
+    (Onglet::Commandes, Icone::Commandes, "Commandes"),
+    (Onglet::Comptes, Icone::Comptes, "Comptes"),
 ];
 
 // ============================================================================
@@ -97,6 +106,8 @@ struct App {
 
     // ----- Tableau de bord -----
     onglet: Onglet,
+    /// La barre latérale est-elle repliée (seulement les icônes) ?
+    menu_replie: bool,
     periode: Periode,
     /// Texte tapé dans la recherche de l'onglet « Commandes ».
     recherche: String,
@@ -121,6 +132,7 @@ impl Default for App {
             erreur: String::new(),
             info: String::new(),
             onglet: Onglet::VueEnsemble,
+            menu_replie: false,
             periode: Periode::Aujourdhui,
             recherche: String::new(),
             resultat_export: None,
@@ -220,6 +232,7 @@ impl App {
     fn ecran_connexion(&mut self, ui: &mut egui::Ui) {
         ui.vertical_centered(|ui| {
             ui.add_space(40.0);
+            titre_application(ui);
             ui::carte(ui, |ui| {
                 ui.set_width(LARGEUR_FORMULAIRE);
                 ui.heading("Connexion");
@@ -294,6 +307,7 @@ impl App {
     fn ecran_premier_lancement(&mut self, ui: &mut egui::Ui) {
         ui.vertical_centered(|ui| {
             ui.add_space(30.0);
+            titre_application(ui);
             self.formulaire_creation(ui, true);
         });
     }
@@ -323,41 +337,49 @@ impl App {
     }
 
     // ------------------------------------------------------------------
-    //  Écran : tableau de bord (barre d'onglets + contenu de l'onglet)
+    //  Écran : tableau de bord (titre de la rubrique + son contenu)
+    //  La navigation se fait dans la barre latérale (voir `ui()` plus bas).
     // ------------------------------------------------------------------
     fn ecran_tableau(&mut self, ui: &mut egui::Ui) {
-        // --- La barre d'onglets ---
-        ui.horizontal(|ui| {
-            for (onglet, titre) in ONGLETS {
-                if self.onglet == onglet {
-                    ui::bouton_primaire(ui, titre, 170.0); // onglet actif
-                } else if ui::bouton_secondaire(ui, titre, 170.0).clicked() {
-                    self.onglet = onglet;
-                    self.effacer_messages(); // on ne garde pas un vieux message d'un autre onglet
-                }
-            }
-        });
+        // --- Le titre de la rubrique affichée ---
+        // `.find` cherche dans la liste ONGLETS la ligne dont la rubrique est l'actuelle.
+        let titre = ONGLETS
+            .iter()
+            .find(|(o, _, _)| *o == self.onglet)
+            .map(|(_, _, titre)| *titre)
+            .unwrap_or("");
+        ui.label(egui::RichText::new(titre).size(30.0).strong());
 
-        // --- Le choix de la période (inutile dans l'onglet « Comptes ») ---
+        // --- Le choix de la période (inutile dans la rubrique « Comptes ») ---
         if self.onglet != Onglet::Comptes {
             tableau_de_bord::selecteur_periode(ui, &mut self.periode);
         }
         ui.add_space(4.0);
 
-        // --- Le contenu de l'onglet, dans une zone qui défile si c'est trop grand ---
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| match self.onglet {
-            Onglet::VueEnsemble => tableau_de_bord::vue_ensemble(ui, &self.donnees, self.periode),
-            Onglet::Employes => tableau_de_bord::employes(ui, &self.donnees, self.periode),
-            Onglet::Commandes => tableau_de_bord::commandes(
-                ui,
-                &self.donnees,
-                self.periode,
-                &mut self.recherche,
-                &mut self.resultat_export,
-            ),
-            Onglet::Comptes => self.onglet_comptes(ui),
+        // --- Le contenu de la rubrique, dans une zone qui défile si c'est trop grand ---
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            // `glisser` anime l'apparition du contenu chaque fois que `self.onglet` change.
+            ui::glisser(ui, self.onglet, Glissement::Haut, |ui| match self.onglet {
+                Onglet::VueEnsemble => tableau_de_bord::vue_ensemble(ui, &self.donnees, self.periode),
+                Onglet::Employes => tableau_de_bord::employes(ui, &self.donnees, self.periode),
+                Onglet::Commandes => tableau_de_bord::commandes(
+                    ui,
+                    &self.donnees,
+                    self.periode,
+                    &mut self.recherche,
+                    &mut self.resultat_export,
+                ),
+                Onglet::Comptes => self.onglet_comptes(ui),
+            });
         });
     }
+}
+
+/// Le grand titre bleu affiché au-dessus des formulaires de connexion.
+fn titre_application(ui: &mut egui::Ui) {
+    ui.label(egui::RichText::new("Fast Food Manager").size(32.0).strong().color(couleurs::PRIMAIRE));
+    ui.label(egui::RichText::new("Espace de gestion").color(couleurs::TEXTE_DISCRET));
+    ui.add_space(14.0);
 }
 
 // ============================================================================
@@ -366,32 +388,50 @@ impl App {
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        // --- La barre bleue du haut ---
         let mut deconnexion = false;
-        egui::Panel::top("navbar").frame(egui::Frame::new()).show(ui, |ui| {
-            ui::barre_navigation(ui, |ui| {
-                ui::titre_navbar(ui, "Fast Food Manager");
 
-                // Une fois connecté : bouton de déconnexion et nom de l'utilisateur, à droite.
-                if let Some(nom) = &self.utilisateur {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui::bouton_secondaire(ui, "Se déconnecter", 160.0).clicked() {
-                            deconnexion = true;
-                        }
-                        ui.label(egui::RichText::new(nom).color(couleurs::BLANC));
-                    });
+        // --- 1. La barre latérale (seulement une fois connecté) ---
+        // Elle doit être déclarée AVANT le panneau central : egui découpe la fenêtre dans l'ordre.
+        if self.ecran == Ecran::Tableau {
+            // On fabrique la liste (icône, titre) attendue par `barre_laterale`.
+            let elements: Vec<(Icone, &str)> = ONGLETS.iter().map(|(_, icone, titre)| (*icone, *titre)).collect();
+            // Position de la rubrique active dans la liste (0 = la première).
+            let actif = ONGLETS.iter().position(|(o, _, _)| *o == self.onglet).unwrap_or(0);
+
+            let clic = ui::barre_laterale(
+                ui,
+                "Fast Food",
+                &elements,
+                actif,
+                &mut self.menu_replie,
+                self.utilisateur.as_deref(), // Option<String> -> Option<&str>
+                &[(Icone::Sortie, "Se déconnecter")],
+            );
+
+            // `clic` vaut Some(indice) si l'utilisateur a cliqué sur une rubrique.
+            if let Some(indice) = clic {
+                if indice < ONGLETS.len() {
+                    self.onglet = ONGLETS[indice].0;
+                    self.effacer_messages(); // on ne garde pas un vieux message d'une autre rubrique
+                } else {
+                    deconnexion = true; // l'indice juste après les rubriques = « Se déconnecter »
                 }
+            }
+        }
+
+        // --- 2. Le panneau central : fond clair et marges généreuses ---
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(couleurs::FOND).inner_margin(egui::Margin::same(24)))
+            .show(ui, |ui| {
+                // Le contenu glisse depuis la droite chaque fois qu'on change d'écran.
+                ui::glisser(ui, self.ecran, Glissement::Droite, |ui| match self.ecran {
+                    Ecran::PremierLancement => self.ecran_premier_lancement(ui),
+                    Ecran::Connexion => self.ecran_connexion(ui),
+                    Ecran::Tableau => self.ecran_tableau(ui),
+                });
             });
-        });
 
-        // --- Le contenu, selon l'écran ---
-        egui::CentralPanel::default().show(ui, |ui| match self.ecran {
-            Ecran::PremierLancement => self.ecran_premier_lancement(ui),
-            Ecran::Connexion => self.ecran_connexion(ui),
-            Ecran::Tableau => self.ecran_tableau(ui),
-        });
-
-        // On déconnecte APRÈS le dessin (règles d'emprunt de Rust, comme dans le kiosk).
+        // On déconnecte APRÈS le dessin (règles d'emprunt de Rust).
         if deconnexion {
             self.deconnecter();
         }
